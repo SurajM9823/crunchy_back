@@ -57,7 +57,8 @@ def sales_report(branch, filters):
     for source in OrderSource.values:
         channels.append({**channel_rows.get(source, {'order_source': source, 'orders': 0,
                         'sales': '0.00', 'average_order_value': '0.00'}),
-                        'top_items': top_items(items.filter(order__order_source=source), 5, '-item_sales')})
+                        'top_items': top_items(items.filter(order__order_source=source), 5, '-item_sales'),
+                        'all_items': top_items(items.filter(order__order_source=source), None, '-item_sales')})
     hourly_map = {r['hour']: r for r in totals(orders.annotate(hour=ExtractHour('created_at', tzinfo=LOCAL)).values('hour'))}
     hourly = []
     for hour in range(24):
@@ -67,4 +68,5 @@ def sales_report(branch, filters):
     return {'outlet_id': branch.pk, 'timezone': str(LOCAL), 'currency': 'NPR',
             'filters': filters, 'days': days, 'summary': summary, 'timeline': timeline,
             'tables': tables, 'channels': channels, 'top_items': top_items(items, 7, '-quantity'),
+            'all_items': top_items(items, None, '-quantity'),
             'hourly': hourly}

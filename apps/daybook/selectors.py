@@ -31,13 +31,15 @@ def ledger(branch, query, can_void):
         rows = rows.filter(staff__isnull=False)
     if query.get('staff_id'):
         rows = rows.filter(staff_id=query['staff_id'])
+    start = query.get('start_date', query['date'])
+    end = query.get('end_date', start)
     active = rows.filter(voided_at__isnull=True)
-    incoming, outgoing, net = amounts(active.filter(date=query['date']))
-    opening = amounts(active.filter(date__lt=query['date']))[2]
+    incoming, outgoing, net = amounts(active.filter(date__range=(start, end)))
+    opening = amounts(active.filter(date__lt=start))[2]
     cash = active.filter(payment_method='CASH')
-    cash_opening = amounts(cash.filter(date__lt=query['date']))[2]
-    cash_in, cash_out, cash_net = amounts(cash.filter(date=query['date']))
-    filtered = rows.filter(date=query['date']).select_related('recorded_by', 'voided_by')
+    cash_opening = amounts(cash.filter(date__lt=start))[2]
+    cash_in, cash_out, cash_net = amounts(cash.filter(date__range=(start, end)))
+    filtered = rows.filter(date__range=(start, end)).select_related('recorded_by', 'voided_by')
     if not query['include_voided']:
         filtered = filtered.filter(voided_at__isnull=True)
     if query['direction'] != 'ALL':
@@ -49,12 +51,12 @@ def ledger(branch, query, can_void):
         filtered = filtered.filter(Q(party__icontains=text) | Q(description__icontains=text) |
             Q(reference__icontains=text) | Q(category__icontains=text))
     size, page = query['page_size'], query['page']
-    return {'date': query['date'].isoformat(), 'count': filtered.count(), 'page': page, 'page_size': size,
+    return {'date': start.isoformat(), 'start_date': start.isoformat(), 'end_date': end.isoformat(), 'count': filtered.count(), 'page': page, 'page_size': size,
         'can_void': can_void,
         'summary': {key: format(value, '.2f') for key, value in {'opening': opening, 'income': incoming, 'expense': outgoing,
             'net': net, 'closing': opening+net, 'cash_opening': cash_opening, 'cash_in': cash_in,
             'cash_out': cash_out, 'cash_closing': cash_opening+cash_net}.items()},
-        'results': [entry_data(row) for row in filtered.order_by('-created_at', '-pk')[(page-1)*size:page*size]]}
+        'results': [entry_data(row) for row in filtered.order_by('-date', '-created_at', '-pk')[(page-1)*size:page*size]]}
 
 
 def importable_payments(branch, date, kind):

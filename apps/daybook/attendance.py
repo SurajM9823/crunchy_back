@@ -1,4 +1,5 @@
 """BS calendar presentation with Gregorian storage and Nepal-local date boundaries."""
+from datetime import timedelta
 import nepali_datetime as bs
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -15,6 +16,21 @@ STATUSES = ['PRESENT', 'ABSENT', 'FIRST_HALF', 'SECOND_HALF', 'UNMARKED']
 
 
 class MonthQuery(serializers.Serializer):
+    start_date = serializers.DateField(required=False)
+    end_date = serializers.DateField(required=False)
+
+    def validate(self, attrs):
+        start, end = attrs.get('start_date'), attrs.get('end_date')
+        if bool(start) != bool(end) or (start and (start > end or (end-start).days > 365)):
+            raise serializers.ValidationError('Choose a start and end date covering at most 366 days.')
+        if start:
+            try:
+                bs.date.from_datetime_date(start)
+                bs.date.from_datetime_date(end)
+            except (ValueError, OverflowError):
+                raise serializers.ValidationError('Dates are outside the supported Nepali calendar.')
+        return attrs
+
     year = serializers.IntegerField(min_value=bs.MINYEAR, max_value=bs.MAXYEAR, required=False)
     month = serializers.IntegerField(min_value=1, max_value=12, required=False)
     search = serializers.CharField(max_length=150, allow_blank=True, default='')
@@ -60,6 +76,8 @@ def month_data(branch, query):
     current = bs.date.from_datetime_date(now)
     year, month = query.get('year', current.year), query.get('month', current.month)
     dates = month_dates(year, month)
+    if query.get('start_date'):
+        dates = [query['start_date']+timedelta(days=i) for i in range((query['end_date']-query['start_date']).days+1)]
     records = list(StaffAttendance.objects.filter(branch=branch, date__range=(dates[0], dates[-1])).select_related('updated_by'))
     current_staff = list(outlet_staff(branch))
     ids = {user.pk for user in current_staff}
@@ -87,7 +105,7 @@ def month_data(branch, query):
     return {'year': year, 'month': month, 'month_name': MONTHS[month-1], 'months': MONTHS,
         'min_year': bs.MINYEAR, 'max_year': bs.MAXYEAR,
         'today': {'year': current.year, 'month': current.month, 'day': current.day},
-        'days': [{'day': index+1, 'date': date.isoformat(), 'weekday': date.strftime('%a'), 'future': date > now,
+        'days': [{'bs_year': bs.date.from_datetime_date(date).year, 'bs_month': bs.date.from_datetime_date(date).month, 'bs_day': bs.date.from_datetime_date(date).day, 'day': index+1, 'date': date.isoformat(), 'weekday': date.strftime('%a'), 'future': date > now,
                   'today': date == now} for index, date in enumerate(dates)],
         'total_days': len(dates), 'staff': sorted(rows, key=lambda r: (r['name'].casefold(), r['id']))}
 

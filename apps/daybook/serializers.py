@@ -28,6 +28,8 @@ class EntryInput(serializers.Serializer):
 
 
 class LedgerQuery(serializers.Serializer):
+    start_date = serializers.DateField(required=False)
+    end_date = serializers.DateField(required=False)
     staff_only = serializers.BooleanField(default=False)
     staff_id = serializers.IntegerField(min_value=1, required=False)
     date = serializers.DateField(default=today)
@@ -37,6 +39,15 @@ class LedgerQuery(serializers.Serializer):
     include_voided = serializers.BooleanField(default=False)
     page = serializers.IntegerField(min_value=1, max_value=100000, default=1)
     page_size = serializers.ChoiceField(choices=[10, 25, 50, 100], default=25)
+
+
+    def validate(self, attrs):
+        start = attrs.get('start_date', attrs['date'])
+        end = attrs.get('end_date', start)
+        if start > end:
+            raise serializers.ValidationError('Start date must be on or before end date.')
+        attrs.update(start_date=start, end_date=end)
+        return attrs
 
 
 class ImportQuery(serializers.Serializer):
