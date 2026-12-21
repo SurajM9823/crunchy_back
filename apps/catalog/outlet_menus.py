@@ -12,17 +12,29 @@ def _copy(obj, **changes):
     return type(obj).objects.create(**values)
 
 
-@transaction.atomic
 def ensure_outlet_menu(branch):
+    if Product.objects.filter(category__branch=branch).exists():
+        return
+    _initialize_outlet_menu(branch)
+
+
+@transaction.atomic
+def _initialize_outlet_menu(branch):
     # Serialize initialization and source edits using the same restaurant lock.
     Restaurant.objects.select_for_update().get(pk=branch.restaurant_id)
-    if OutletMenuState.objects.filter(branch=branch).exists():
+    if Product.objects.filter(category__branch=branch).exists():
         return
     source = Branch.objects.filter(restaurant_id=branch.restaurant_id,
-        outletmenustate__isnull=False).exclude(pk=branch.pk).order_by('-is_main_branch', '-pk').first()
+        local_menu_categories__products__isnull=False).exclude(pk=branch.pk).order_by('-is_main_branch', '-pk').first()
     categories = Category.objects.filter(restaurant_id=branch.restaurant_id,
                                         branch=source)
-    category_map = {c.pk: _copy(c, branch_id=branch.pk) for c in categories}
+    if not Product.objects.filter(category__in=categories).exists():
+        return
+    category_map = {}
+    for category in categories:
+        existing = Category.objects.filter(branch=branch, name=category.name,
+                                           is_archived=False).order_by('pk').first()
+        category_map[category.pk] = existing or _copy(category, branch_id=branch.pk)
     products = list(Product.objects.filter(category_id__in=category_map))
     product_map = {p.pk: _copy(p, category_id=category_map[p.category_id].pk) for p in products}
     for old in products:
@@ -39,7 +51,9 @@ def ensure_outlet_menu(branch):
         for price in old.time_pricings.all():
             _copy(price, product_id=new.pk)
         # Preserve this existing outlet's price and visibility settings on upgrade.
-        override = OutletProductOverride.objects.filter(branch=source or branch, product=old).first()
+        override = OutletProductOverride.objects.filter(branch=branch, product=old).first()
+        if override is None and source:
+            override = OutletProductOverride.objects.filter(branch=source, product=old).first()
         if override:
             _copy(override, branch_id=branch.pk, product_id=new.pk)
         # Inventory belongs to an outlet, so only retain recipes already owned by it.
@@ -49,6 +63,6 @@ def ensure_outlet_menu(branch):
         for schedule in OutletTimePricingSchedule.objects.filter(branch=source):
             _copy(schedule, branch_id=branch.pk,
                   product_ids=[product_map[pid].pk for pid in schedule.product_ids if pid in product_map])
-    OutletMenuState.objects.create(branch=branch)
+    OutletMenuState.objects.get_or_create(branch=branch)
     from .services import menu_changed
     menu_changed(branch_id=branch.pk)

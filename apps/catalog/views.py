@@ -23,6 +23,8 @@ class ManagementAPIView(APIView):
 
     def branch(self, request):
         branch = resolve_branch(request, manage=True)
+        from .outlet_menus import ensure_outlet_menu
+        ensure_outlet_menu(branch)
         return branch
 
     def menu_branch(self, request, branch):
@@ -120,6 +122,9 @@ class OutletMenuAPIView(APIView):
     def get(self, request):
         channel = request.query_params.get('channel', 'web')
         branch = resolve_branch(request, manage=channel == 'all', operational=channel == 'pos')
+        if channel in ('all', 'pos', 'kiosk', 'qr'):
+            from .outlet_menus import ensure_outlet_menu
+            ensure_outlet_menu(branch)
         data = selectors.get_outlet_menu(branch.pk, channel)
         etag = f'W/"menu-v4-{branch.pk}-{channel}-{data["revision"]}-{data["valid_until"]}"'
         matches = parse_etags(request.headers.get('If-None-Match', ''))
