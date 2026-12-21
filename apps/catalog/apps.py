@@ -6,3 +6,6 @@ class CatalogConfig(AppConfig):
     name = 'apps.catalog'
     verbose_name = 'Menu & Catalog Engine'
 
+    def ready(self):
+        from . import signals  # noqa: F401
+
