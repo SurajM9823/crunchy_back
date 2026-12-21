@@ -37,19 +37,23 @@ def category_create(name, restaurant=None, **data):
             raise ValidationError('Specify the restaurant for this category.')
         restaurant = candidates[0]
     category = Category(name=name.strip(), restaurant=restaurant, **data)
+    Restaurant.objects.select_for_update().get(pk=restaurant.pk)
+    if category.branch_id and category.branch.restaurant_id != restaurant.pk:
+        raise ValidationError('Category outlet belongs to another restaurant.')
     category.save(force_insert=True)
-    menu_changed(restaurant_id=category.restaurant_id)
+    menu_changed(branch_id=category.branch_id, restaurant_id=category.restaurant_id)
     return category
 
 
 @transaction.atomic
 def category_update(category, **data):
+    Restaurant.objects.select_for_update().get(pk=category.restaurant_id)
     category = Category.objects.select_for_update().get(pk=category.pk)
     data.pop('id', None)
     for key, value in data.items():
         setattr(category, key, value)
     category.save()
-    menu_changed(restaurant_id=category.restaurant_id)
+    menu_changed(branch_id=category.branch_id, restaurant_id=category.restaurant_id)
     return category
 
 
@@ -62,7 +66,7 @@ def _combo(product):
         raise ValidationError({'combo_items': 'A combo needs at least one item.'})
     ids = [row['product_id'] for row in product.combo_items]
     items = {p.id: p for p in Product.objects.filter(id__in=ids,
-        category__restaurant_id=product.category.restaurant_id, is_archived=False,
+        category__restaurant_id=product.category.restaurant_id, category__branch_id=product.category.branch_id, is_archived=False,
         category__is_archived=False, is_combo_package=False)}
     if len(set(ids)) != len(ids) or set(ids) != set(items) or product.pk in ids:
         raise ValidationError({'combo_items': 'Use unique, active, non-combo products from this restaurant.'})
@@ -143,7 +147,7 @@ def _save_product(product, data, branch=None, creating=False):
         setattr(product, key, value)
     if product.category.is_archived:
         raise ValidationError({'category': 'Restore this category before editing products.'})
-    if branch and product.category.restaurant_id != branch.restaurant_id:
+    if branch and (product.category.restaurant_id != branch.restaurant_id or product.category.branch_id != branch.pk):
         raise ValidationError({'category': 'Category belongs to a different restaurant.'})
     if linked_id:
         if not branch or not InventoryItem.objects.filter(pk=linked_id, branch=branch, is_active=True).exists():
@@ -157,11 +161,11 @@ def _save_product(product, data, branch=None, creating=False):
         for row in nested['variants']:
             row['price'] = product.base_price
     _sync_children(product, nested, branch)
-    for combo in Product.objects.filter(category__restaurant_id=product.category.restaurant_id, is_combo_package=True, is_archived=False).exclude(pk=product.pk):
+    for combo in Product.objects.filter(category__restaurant_id=product.category.restaurant_id, category__branch_id=product.category.branch_id, is_combo_package=True, is_archived=False).exclude(pk=product.pk):
         if any(row['product_id'] == product.pk for row in combo.combo_items):
             _combo(combo)
             combo.save()
-    menu_changed(restaurant_id=product.category.restaurant_id)
+    menu_changed(branch_id=product.category.branch_id, restaurant_id=product.category.restaurant_id)
     product._prefetched_objects_cache = {}
     return product
 
@@ -182,38 +186,38 @@ def product_update(product, branch=None, **data):
 @transaction.atomic
 def product_archive(product):
     Restaurant.objects.select_for_update().get(pk=product.category.restaurant_id)
-    for combo in Product.objects.filter(category__restaurant_id=product.category.restaurant_id, is_combo_package=True, is_archived=False):
+    for combo in Product.objects.filter(category__restaurant_id=product.category.restaurant_id, category__branch_id=product.category.branch_id, is_combo_package=True, is_archived=False):
         if any(row['product_id'] == product.pk for row in combo.combo_items):
             raise ValidationError('Remove this product from active combos before archiving it.')
     product.is_archived = True
     product.save(update_fields=['is_archived', 'updated_at'])
-    menu_changed(restaurant_id=product.category.restaurant_id)
+    menu_changed(branch_id=product.category.branch_id, restaurant_id=product.category.restaurant_id)
 
 
 @transaction.atomic
 def variant_create(product, **data):
     obj = _upsert(ProductVariant, {'product': product}, data)
-    menu_changed(restaurant_id=product.category.restaurant_id)
+    menu_changed(branch_id=product.category.branch_id, restaurant_id=product.category.restaurant_id)
     return obj
 
 
 @transaction.atomic
 def modifier_group_create(product, **data):
     obj = _upsert(ModifierGroup, {'product': product}, data)
-    menu_changed(restaurant_id=product.category.restaurant_id)
+    menu_changed(branch_id=product.category.branch_id, restaurant_id=product.category.restaurant_id)
     return obj
 
 
 @transaction.atomic
 def modifier_option_create(group, **data):
     obj = _upsert(ModifierOption, {'group': group}, data)
-    menu_changed(restaurant_id=group.product.category.restaurant_id)
+    menu_changed(branch_id=group.product.category.branch_id, restaurant_id=group.product.category.restaurant_id)
     return obj
 
 
 @transaction.atomic
 def outlet_update_product(branch, product, **data):
-    if product.category.restaurant_id != branch.restaurant_id:
+    if product.category.restaurant_id != branch.restaurant_id or product.category.branch_id != branch.pk:
         raise ValidationError('Product belongs to another restaurant.')
     obj, _ = OutletProductOverride.objects.update_or_create(branch=branch, product=product, defaults=data)
     menu_changed(branch_id=branch.pk)
@@ -233,7 +237,7 @@ def schedule_save(branch, data, instance=None):
     obj = instance or OutletTimePricingSchedule(branch=branch)
     for key, value in data.items():
         setattr(obj, key, value)
-    if Product.objects.filter(pk__in=obj.product_ids, category__restaurant_id=branch.restaurant_id, is_archived=False).count() != len(set(obj.product_ids)):
+    if Product.objects.filter(pk__in=obj.product_ids, category__restaurant_id=branch.restaurant_id, category__branch=branch, is_archived=False).count() != len(set(obj.product_ids)):
         raise ValidationError({'product_ids': 'Unknown product or product belongs to another restaurant.'})
     obj.save()
     menu_changed(branch_id=branch.pk)

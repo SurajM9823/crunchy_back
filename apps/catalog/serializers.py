@@ -106,7 +106,7 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
     def validate(self, data):
         branch = self.context['branch']
         category = data.get('category', getattr(self.instance, 'category', None))
-        if category and category.restaurant_id != branch.restaurant_id:
+        if category and (category.restaurant_id != branch.restaurant_id or category.branch_id != self.context.get('menu_branch_id', branch.pk)):
             raise serializers.ValidationError({'category': 'Unknown category for this restaurant.'})
         if self.instance and 'id' in data and data['id'] != self.instance.pk:
             raise serializers.ValidationError({'id': 'Product IDs cannot be changed.'})

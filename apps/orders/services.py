@@ -102,7 +102,7 @@ def order_create_or_append_tab(
     from apps.catalog.serializers import QuoteLineSerializer
     from rest_framework.exceptions import ValidationError as APIValidationError
     channel = {'TABLE_QR': 'qr', 'KIOSK': 'kiosk', 'POS': 'pos', 'WEBSITE': 'web'}[order_source]
-    if fulfillment_type == FulfillmentType.DELIVERY:
+    if fulfillment_type == FulfillmentType.DELIVERY and order_source == OrderSource.WEBSITE:
         channel = 'delivery'
     validator = QuoteLineSerializer(data=raw_items, many=True)
     try:

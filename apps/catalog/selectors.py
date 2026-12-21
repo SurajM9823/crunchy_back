@@ -22,8 +22,8 @@ class MenuBuilding(APIException):
     wait = 1
 
 
-def list_categories(include_archived=False, restaurant_id=None):
-    qs = Category.objects.all()
+def list_categories(include_archived=False, restaurant_id=None, branch_id=None):
+    qs = Category.objects.filter(branch_id=branch_id)
     if restaurant_id is not None:
         qs = qs.filter(restaurant_id=restaurant_id)
     return qs if include_archived else qs.filter(is_archived=False)
@@ -39,8 +39,8 @@ def product_queryset():
         Prefetch('recipe_items', queryset=RecipeItem.objects.select_related('inventory_item')))
 
 
-def list_products(category_id=None, active_only=True, channel=None, restaurant_id=None):
-    qs = product_queryset().filter(is_archived=False)
+def list_products(category_id=None, active_only=True, channel=None, restaurant_id=None, branch_id=None):
+    qs = product_queryset().filter(is_archived=False, category__branch_id=branch_id)
     if restaurant_id is not None:
         qs = qs.filter(category__restaurant_id=restaurant_id)
     if category_id:
@@ -58,19 +58,23 @@ def get_outlet_product_override(branch_id, product_id):
     return OutletProductOverride.objects.filter(branch_id=branch_id, product_id=product_id).first()
 
 
-def catalog_context(branch, product_ids=None):
-    queryset = list_products(active_only=False, restaurant_id=branch.restaurant_id)
+def catalog_context(branch, product_ids=None, channel="all"):
+    local = channel not in ("web", "delivery")
+    scope = branch.pk if local else None
+    queryset = list_products(active_only=False, restaurant_id=branch.restaurant_id, branch_id=scope)
     if product_ids is not None:
         queryset = queryset.filter(pk__in=product_ids)
     products = {p.pk: p for p in queryset}
     if product_ids is not None:
         component_ids = {r['product_id'] for p in products.values() for r in p.combo_items} - products.keys()
-        products.update({p.pk:p for p in list_products(active_only=False, restaurant_id=branch.restaurant_id).filter(pk__in=component_ids)})
+        products.update({p.pk:p for p in list_products(active_only=False, restaurant_id=branch.restaurant_id, branch_id=scope).filter(pk__in=component_ids)})
     overrides_query = OutletProductOverride.objects.filter(branch=branch)
     if product_ids is not None:
         overrides_query = overrides_query.filter(product_id__in=products)
     overrides = {o.product_id: o for o in overrides_query}
-    schedules = list(OutletTimePricingSchedule.objects.filter(branch=branch))
+    schedules = list(OutletTimePricingSchedule.objects.filter(branch=branch)) if local else []
+    if not local:
+        overrides = {}
     return products, overrides, schedules
 
 
@@ -82,9 +86,9 @@ def stock_available(product, branch, quantity=1):
 
 
 def _compile_menu(branch, channel, revision, now):
-    products, overrides, schedules = catalog_context(branch)
+    products, overrides, schedules = catalog_context(branch, channel=channel)
     cats = {c.pk: {**CategorySerializer(c).data, 'products': []}
-            for c in list_categories(restaurant_id=branch.restaurant_id)}
+            for c in list_categories(restaurant_id=branch.restaurant_id, branch_id=branch.pk if channel not in ("web", "delivery") else None)}
     for product in products.values():
         override = overrides.get(product.pk)
         if product.category_id not in cats or not visible(product, override, channel):
@@ -93,7 +97,7 @@ def _compile_menu(branch, channel, revision, now):
         for key in ('cost_price', 'recipe_ingredients', 'linked_inventory_item'):
             row.pop(key, None)
         row['category_id'] = product.category_id
-        row['is_available'] = available(product, override) and stock_available(product, branch)
+        row['is_available'] = available(product, override) and (channel in ("web", "delivery") or stock_available(product, branch))
         combo_price = None
         if product.is_combo_package:
             try:
@@ -111,7 +115,7 @@ def _compile_menu(branch, channel, revision, now):
                     detail['base_price'] = str(base_price(component, overrides.get(component.pk)))
                     row['combo_products'].append(detail)
                 row['is_available'] = row['is_available'] and all(
-                    available(products[r['product_id']], overrides.get(r['product_id'])) and stock_available(products[r['product_id']], branch, r['quantity']) for r in product.combo_items)
+                    available(products[r['product_id']], overrides.get(r['product_id'])) and (channel in ('web', 'delivery') or stock_available(products[r['product_id']], branch, r['quantity'])) for r in product.combo_items)
             except ValidationError:
                 row['is_available'] = False
                 combo_price = product.base_price
@@ -137,7 +141,7 @@ def get_outlet_menu(branch_id, channel='all', force_refresh=False):
     branch = Branch.objects.get(pk=branch_id, is_active=True)
     revision = MenuRevision.objects.filter(branch=branch).values_list('revision', flat=True).first() or 0
     now = timezone.now()
-    key = f'menu:v3:{branch_id}:{revision}:{channel}:{int(now.timestamp()) // 60}'
+    key = f'menu:v4:{branch_id}:{revision}:{channel}:{int(now.timestamp()) // 60}'
     # force_refresh retained for internal compatibility; revision is the invalidation mechanism.
     try:
         cached = cache.get(key)
@@ -163,14 +167,15 @@ def get_outlet_menu(branch_id, channel='all', force_refresh=False):
     return result
 
 
-def management_snapshot(branch):
-    products = list_products(active_only=False, restaurant_id=branch.restaurant_id)
+def management_snapshot(branch, shared=False):
+    scope = None if shared else branch.pk
+    products = list_products(active_only=False, restaurant_id=branch.restaurant_id, branch_id=scope)
     return {'branch_id': branch.pk,
-        'categories': CategorySerializer(list_categories(True, branch.restaurant_id), many=True).data,
+        'categories': CategorySerializer(list_categories(True, branch.restaurant_id, scope), many=True).data,
         'products': ProductDetailSerializer(products, many=True, context={'branch': branch}).data,
-        'schedules': ScheduleSerializer(OutletTimePricingSchedule.objects.filter(branch=branch).order_by('pk'), many=True).data,
-        'overrides': {o.product_id: {'is_available': o.is_available, 'price_override': str(o.price_override) if o.price_override is not None else None}
-                      for o in OutletProductOverride.objects.filter(branch=branch)}}
+        'schedules': [] if shared else ScheduleSerializer(OutletTimePricingSchedule.objects.filter(branch=branch).order_by('pk'), many=True).data,
+        'overrides': {} if shared else {o.product_id: {'is_available': o.is_available, 'price_override': str(o.price_override) if o.price_override is not None else None}
+                      for o in OutletProductOverride.objects.filter(branch=branch, product__category__branch_id=scope)}}
 
 
 def quote_items(branch, items, channel, now=None):
@@ -178,7 +183,7 @@ def quote_items(branch, items, channel, now=None):
     now = now or timezone.now()
     selected_ids = {r['product_id'] for r in items}
     selected_ids.update(c['product_id'] for r in items for c in r.get('combo_selections', []))
-    products, overrides, schedules = catalog_context(branch, selected_ids)
+    products, overrides, schedules = catalog_context(branch, selected_ids, channel)
     result = []
     for raw in items:
         product = products.get(raw['product_id'])

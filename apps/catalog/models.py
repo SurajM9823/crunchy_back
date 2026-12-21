@@ -13,6 +13,7 @@ class Category(TimeStampedModel):
     Maps to Category in frontend (`src/types/index.ts`).
     """
     id = models.CharField(max_length=64, primary_key=True)
+    branch = models.ForeignKey('restaurants.Branch', on_delete=models.CASCADE, null=True, blank=True, related_name='local_menu_categories')
     restaurant = models.ForeignKey('restaurants.Restaurant', on_delete=models.PROTECT, null=True, blank=True, related_name='menu_categories')
     name = models.CharField(max_length=120, db_index=True)
     icon_name = models.CharField(max_length=64, default="Utensils", help_text="Lucide icon identifier")
@@ -400,6 +401,11 @@ class OutletTimePricingSchedule(TimeStampedModel):
 class MenuRevision(models.Model):
     branch = models.OneToOneField('restaurants.Branch', on_delete=models.CASCADE, primary_key=True)
     revision = models.PositiveBigIntegerField(default=1)
+
+
+class OutletMenuState(models.Model):
+    branch = models.OneToOneField('restaurants.Branch', on_delete=models.CASCADE, primary_key=True)
+    initialized_at = models.DateTimeField(auto_now_add=True)
 
 
 class MenuOutboxEvent(models.Model):

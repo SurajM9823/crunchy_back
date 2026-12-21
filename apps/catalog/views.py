@@ -22,13 +22,29 @@ class ManagementAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def branch(self, request):
-        return resolve_branch(request, manage=True)
+        branch = resolve_branch(request, manage=True)
+        return branch
+
+    def menu_branch(self, request, branch):
+        if request.query_params.get('menu_scope', 'outlet') == 'web':
+            from apps.user_accounts.models import UserRole
+            from rest_framework.exceptions import PermissionDenied
+            if not (request.user.is_superuser or (
+                request.user.role == UserRole.RESTAURANT_OWNER and
+                request.user.restaurant_id == branch.restaurant_id
+            )):
+                raise PermissionDenied('Only the brand owner can edit the shared website menu.')
+            return None
+        return branch
+
+    def context(self, request, branch):
+        return {'branch': branch, 'menu_branch_id': getattr(self.menu_branch(request, branch), 'pk', None)}
 
 
 class CategoryListCreateAPIView(ManagementAPIView):
     def get(self, request):
         branch = self.branch(request)
-        return Response(CategorySerializer(selectors.list_categories(True, branch.restaurant_id), many=True).data)
+        return Response(CategorySerializer(selectors.list_categories(True, branch.restaurant_id, getattr(self.menu_branch(request, branch), 'pk', None)), many=True).data)
 
     def post(self, request):
         branch = self.branch(request)
@@ -39,21 +55,21 @@ class CategoryListCreateAPIView(ManagementAPIView):
             from rest_framework.exceptions import ValidationError
             if Category.objects.filter(pk=data['id']).exists():
                 raise ValidationError({'id': 'Category ID already exists.'})
-        obj = services.category_create(restaurant=branch.restaurant, **data)
+        obj = services.category_create(restaurant=branch.restaurant, branch=self.menu_branch(request, branch), **data)
         return Response(CategorySerializer(obj).data, status=201)
 
 
 class CategoryDetailAPIView(ManagementAPIView):
     def patch(self, request, category_id):
         branch = self.branch(request)
-        obj = get_object_or_404(Category, pk=category_id, restaurant_id=branch.restaurant_id)
+        obj = get_object_or_404(Category, pk=category_id, restaurant_id=branch.restaurant_id, branch=self.menu_branch(request, branch))
         serializer = CategoryCreateSerializer(obj, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         return Response(CategorySerializer(services.category_update(obj, **serializer.validated_data)).data)
 
     def delete(self, request, category_id):
         branch = self.branch(request)
-        obj = get_object_or_404(Category, pk=category_id, restaurant_id=branch.restaurant_id)
+        obj = get_object_or_404(Category, pk=category_id, restaurant_id=branch.restaurant_id, branch=self.menu_branch(request, branch))
         services.category_update(obj, is_archived=True)
         return Response(status=204)
 
@@ -62,38 +78,38 @@ class ProductListCreateAPIView(ManagementAPIView):
     def get(self, request):
         branch = self.branch(request)
         qs = selectors.list_products(active_only=False, restaurant_id=branch.restaurant_id,
-                                     category_id=request.query_params.get('category'))
+                                     branch_id=getattr(self.menu_branch(request, branch), 'pk', None), category_id=request.query_params.get('category'))
         if request.query_params.get('search'):
             qs = qs.filter(name__icontains=request.query_params['search'][:100])
         paginator = CatalogPagination()
         page = paginator.paginate_queryset(qs, request)
-        return paginator.get_paginated_response(ProductDetailSerializer(page, many=True, context={'branch': branch}).data)
+        return paginator.get_paginated_response(ProductDetailSerializer(page, many=True, context=self.context(request, branch)).data)
 
     def post(self, request):
         branch = self.branch(request)
-        serializer = ProductCreateUpdateSerializer(data=request.data, context={'branch': branch})
+        serializer = ProductCreateUpdateSerializer(data=request.data, context=self.context(request, branch))
         serializer.is_valid(raise_exception=True)
-        obj = services.product_create(branch=branch, **serializer.validated_data)
-        return Response(ProductDetailSerializer(obj, context={'branch': branch}).data, status=201)
+        obj = services.product_create(branch=self.menu_branch(request, branch), **serializer.validated_data)
+        return Response(ProductDetailSerializer(obj, context=self.context(request, branch)).data, status=201)
 
 
 class ProductDetailAPIView(ManagementAPIView):
     def get(self, request, product_id):
         branch = self.branch(request)
-        obj = get_object_or_404(selectors.product_queryset(), pk=product_id, category__restaurant_id=branch.restaurant_id, is_archived=False)
-        return Response(ProductDetailSerializer(obj, context={'branch': branch}).data)
+        obj = get_object_or_404(selectors.product_queryset(), pk=product_id, category__restaurant_id=branch.restaurant_id, category__branch=self.menu_branch(request, branch), is_archived=False)
+        return Response(ProductDetailSerializer(obj, context=self.context(request, branch)).data)
 
     def patch(self, request, product_id):
         branch = self.branch(request)
-        obj = get_object_or_404(Product, pk=product_id, category__restaurant_id=branch.restaurant_id, is_archived=False)
-        serializer = ProductCreateUpdateSerializer(obj, data=request.data, partial=True, context={'branch': branch})
+        obj = get_object_or_404(Product, pk=product_id, category__restaurant_id=branch.restaurant_id, category__branch=self.menu_branch(request, branch), is_archived=False)
+        serializer = ProductCreateUpdateSerializer(obj, data=request.data, partial=True, context=self.context(request, branch))
         serializer.is_valid(raise_exception=True)
-        obj = services.product_update(obj, branch=branch, **serializer.validated_data)
-        return Response(ProductDetailSerializer(obj, context={'branch': branch}).data)
+        obj = services.product_update(obj, branch=self.menu_branch(request, branch), **serializer.validated_data)
+        return Response(ProductDetailSerializer(obj, context=self.context(request, branch)).data)
 
     def delete(self, request, product_id):
         branch = self.branch(request)
-        obj = get_object_or_404(Product, pk=product_id, category__restaurant_id=branch.restaurant_id, is_archived=False)
+        obj = get_object_or_404(Product, pk=product_id, category__restaurant_id=branch.restaurant_id, category__branch=self.menu_branch(request, branch), is_archived=False)
         services.product_archive(obj)
         return Response(status=204)
 
@@ -105,7 +121,7 @@ class OutletMenuAPIView(APIView):
         channel = request.query_params.get('channel', 'web')
         branch = resolve_branch(request, manage=channel == 'all', operational=channel == 'pos')
         data = selectors.get_outlet_menu(branch.pk, channel)
-        etag = f'W/"menu-v3-{branch.pk}-{channel}-{data["revision"]}-{data["valid_until"]}"'
+        etag = f'W/"menu-v4-{branch.pk}-{channel}-{data["revision"]}-{data["valid_until"]}"'
         matches = parse_etags(request.headers.get('If-None-Match', ''))
         response = Response(status=304) if etag in matches or '*' in matches else Response(data)
         response['ETag'] = etag
@@ -115,7 +131,8 @@ class OutletMenuAPIView(APIView):
 
 class ManagementSnapshotAPIView(ManagementAPIView):
     def get(self, request):
-        response = Response(selectors.management_snapshot(self.branch(request)))
+        branch = self.branch(request)
+        response = Response(selectors.management_snapshot(branch, shared=self.menu_branch(request, branch) is None))
         response['Cache-Control'] = 'private, no-store'
         return response
 
@@ -131,7 +148,7 @@ class MenuImageAPIView(ManagementAPIView):
 class OutletProductToggleStockAPIView(ManagementAPIView):
     def post(self, request, product_id):
         branch = self.branch(request)
-        obj = get_object_or_404(Product, pk=product_id, category__restaurant_id=branch.restaurant_id, is_archived=False)
+        obj = get_object_or_404(Product, pk=product_id, category__restaurant_id=branch.restaurant_id, category__branch=self.menu_branch(request, branch), is_archived=False)
         serializer = OutletStockToggleSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         override = services.outlet_update_product(branch, obj, **serializer.validated_data)
