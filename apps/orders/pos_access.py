@@ -54,7 +54,11 @@ def require_access(user, branch, capability='orders'):
 
 
 def staff_branch(request, capability='read'):
-    raw = request.query_params.get('outlet_id') or request.user.branch_id
+    outlet_id = request.query_params.get('outlet_id')
+    branch_id = request.query_params.get('branch_id')
+    if outlet_id and branch_id and outlet_id != branch_id:
+        raise ValidationError({'outlet_id': 'Conflicting outlet and branch IDs.'})
+    raw = outlet_id or branch_id or request.user.branch_id
     if not raw or not str(raw).isdigit():
         raise ValidationError({'outlet_id': 'Choose an outlet.'})
     branch = Branch.objects.select_related('restaurant').filter(pk=raw, is_active=True, restaurant__is_active=True).first()
