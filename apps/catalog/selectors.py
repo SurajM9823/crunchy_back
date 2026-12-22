@@ -13,7 +13,7 @@ from .pricing import available, visible, item_price, combo_baseline, resolve_cho
 
 logger = logging.getLogger(__name__)
 MENU_CACHE_TTL = 120
-CHANNELS = ('all', 'web', 'qr', 'pos', 'kiosk', 'delivery')
+CHANNELS = ('all', 'web', 'qr', 'pos', 'kiosk', 'delivery', 'tv')
 
 
 class MenuBuilding(APIException):
@@ -86,6 +86,8 @@ def stock_available(product, branch, quantity=1):
 
 
 def _compile_menu(branch, channel, revision, now):
+    requested_channel = channel
+    channel = 'pos' if channel == 'tv' else channel
     products, overrides, schedules = catalog_context(branch, channel=channel)
     cats = {c.pk: {**CategorySerializer(c).data, 'products': []}
             for c in list_categories(restaurant_id=branch.restaurant_id, branch_id=branch.pk if channel not in ("web", "delivery") else None)}
@@ -130,7 +132,7 @@ def _compile_menu(branch, channel, revision, now):
             if value is not None:
                 row[attr] = value
         cats[product.category_id]['products'].append(row)
-    return {'branch_id': branch.pk, 'channel': channel, 'revision': revision,
+    return {'branch_id': branch.pk, 'channel': requested_channel, 'revision': revision,
             'valid_until': next_price_change(products.values(), schedules, channel, now),
             'categories': [c for c in cats.values() if c['products']]}
 

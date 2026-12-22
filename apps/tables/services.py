@@ -1,6 +1,7 @@
 import uuid
 from django.db import transaction
 from .models import DiningTable
+from apps.catalog.services import menu_changed
 
 
 @transaction.atomic
@@ -19,6 +20,7 @@ def table_create(
         is_active=is_active,
     )
     table.save()
+    menu_changed(branch_id=table.branch_id)
     return table
 
 
@@ -28,6 +30,7 @@ def table_update(table: DiningTable, **kwargs) -> DiningTable:
         if hasattr(table, key):
             setattr(table, key, value)
     table.save()
+    menu_changed(branch_id=table.branch_id)
     return table
 
 

@@ -2,15 +2,15 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from django.core.exceptions import ValidationError
 from django.core import signing
+from django.shortcuts import get_object_or_404
+from apps.orders.pos_access import staff_branch
 
 from apps.restaurants.permissions import IsOutletAdminOrStaff, IsOutletAdminOnly
-from apps.restaurants.models import Branch
 from apps.orders.models import Order
 from apps.orders.pos_selectors import ACTIVE
 from .models import DiningTable
-from .selectors import list_tables_by_branch, get_table_by_id
+from .selectors import list_tables_by_branch
 from .services import table_create, table_update, table_regenerate_qr_salt
 from .serializers import (
     DiningTableSerializer,
@@ -20,7 +20,14 @@ from .serializers import (
 from .qr_security import verify_and_resolve_qr_token
 
 
-class DiningTableListCreateAPIView(APIView):
+class OutletTableAPIView(APIView):
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+
+class DiningTableListCreateAPIView(OutletTableAPIView):
     """
     GET /api/v1/tables/ -> List all dining tables for the authenticated outlet.
     POST /api/v1/tables/ -> Create a new dining table in this branch.
@@ -28,15 +35,7 @@ class DiningTableListCreateAPIView(APIView):
     permission_classes = [IsAuthenticated, IsOutletAdminOrStaff]
 
     def _get_branch(self, request):
-        user = request.user
-        if user.branch:
-            return user.branch
-        elif user.restaurant:
-            return user.restaurant.branches.first()
-        elif user.is_superuser:
-            branch_id = request.query_params.get('branch_id')
-            return Branch.objects.filter(id=branch_id).first() if branch_id else Branch.objects.first()
-        return None
+        return staff_branch(request)
 
     def get(self, request):
         branch = self._get_branch(request)
@@ -48,7 +47,7 @@ class DiningTableListCreateAPIView(APIView):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def post(self, request):
-        branch = self._get_branch(request)
+        branch = staff_branch(request, 'orders')
         if not branch:
             return Response({"detail": "No outlet identified."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -62,7 +61,7 @@ class DiningTableListCreateAPIView(APIView):
         return Response(DiningTableSerializer(table).data, status=status.HTTP_201_CREATED)
 
 
-class DiningTableDetailAPIView(APIView):
+class DiningTableDetailAPIView(OutletTableAPIView):
     """
     GET /api/v1/tables/<int:table_id>/ -> Retrieve table details with printable QR token.
     PATCH /api/v1/tables/<int:table_id>/ -> Update table configuration.
@@ -70,13 +69,13 @@ class DiningTableDetailAPIView(APIView):
     permission_classes = [IsAuthenticated, IsOutletAdminOrStaff]
 
     def get(self, request, table_id):
-        table = get_table_by_id(table_id)
+        table = get_object_or_404(DiningTable, pk=table_id, branch=staff_branch(request))
         if not table:
             return Response({"detail": "Dining table not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(DiningTableSerializer(table).data, status=status.HTTP_200_OK)
 
     def patch(self, request, table_id):
-        table = get_table_by_id(table_id)
+        table = get_object_or_404(DiningTable, pk=table_id, branch=staff_branch(request, 'orders'))
         if not table:
             return Response({"detail": "Dining table not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -86,7 +85,7 @@ class DiningTableDetailAPIView(APIView):
         return Response(DiningTableSerializer(updated).data, status=status.HTTP_200_OK)
 
 
-class DiningTableRegenerateQRAPIView(APIView):
+class DiningTableRegenerateQRAPIView(OutletTableAPIView):
     """
     POST /api/v1/tables/<int:table_id>/regenerate-qr/
     Revokes the existing QR code token and creates a fresh cryptographic salt.
@@ -94,7 +93,7 @@ class DiningTableRegenerateQRAPIView(APIView):
     permission_classes = [IsAuthenticated, IsOutletAdminOnly]
 
     def post(self, request, table_id):
-        table = get_table_by_id(table_id)
+        table = get_object_or_404(DiningTable, pk=table_id, branch=staff_branch(request, 'orders'))
         if not table:
             return Response({"detail": "Dining table not found."}, status=status.HTTP_404_NOT_FOUND)
 

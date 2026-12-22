@@ -122,7 +122,7 @@ class OutletMenuAPIView(APIView):
     def get(self, request):
         channel = request.query_params.get('channel', 'web')
         branch = resolve_branch(request, manage=channel == 'all', operational=channel == 'pos')
-        if channel in ('all', 'pos', 'kiosk', 'qr'):
+        if channel in ('all', 'pos', 'kiosk', 'qr', 'tv'):
             from .outlet_menus import ensure_outlet_menu
             ensure_outlet_menu(branch)
         data = selectors.get_outlet_menu(branch.pk, channel)
