@@ -1,5 +1,5 @@
 from django.urls import path
-from .qr_views import TableQrImageView
+from .qr_views import TableQrImageView, WhatsAppTableQrImageView
 from .views import (
     DiningTableListCreateAPIView,
     DiningTableDetailAPIView,
@@ -8,6 +8,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path('<int:table_id>/whatsapp-qr/', WhatsAppTableQrImageView.as_view(), name='table-whatsapp-qr'),
     path('<int:table_id>/qr/', TableQrImageView.as_view()),
     # Table Management for Outlet Admin
     path('', DiningTableListCreateAPIView.as_view(), name='table-list-create'),
