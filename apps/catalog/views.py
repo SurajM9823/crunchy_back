@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.pagination import LimitOffsetPagination
-from .access import resolve_branch
+from .access import resolve_branch, main_branch_for
 from . import selectors, services
 from .models import Category, Product, OutletTimePricingSchedule
 from .serializers import (CategorySerializer, CategoryCreateSerializer, ProductDetailSerializer,
@@ -122,6 +122,8 @@ class OutletMenuAPIView(APIView):
     def get(self, request):
         channel = request.query_params.get('channel', 'web')
         branch = resolve_branch(request, manage=channel == 'all', operational=channel == 'pos')
+        if channel in ('web', 'delivery'):
+            branch = main_branch_for(branch)
         if channel in ('all', 'pos', 'kiosk', 'qr', 'tv'):
             from .outlet_menus import ensure_outlet_menu
             ensure_outlet_menu(branch)
@@ -194,6 +196,8 @@ class QuoteAPIView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         branch = resolve_branch(request, operational=data['channel'] == 'pos')
+        if data['channel'] in ('web', 'delivery'):
+            branch = main_branch_for(branch)
         response = Response(selectors.quote_items(branch, data['items'], data['channel']))
         response['Cache-Control'] = 'no-store'
         return response

@@ -34,3 +34,13 @@ def resolve_branch(request, *, manage=False, operational=False):
             if not (owner or manager or delegated):
                 raise PermissionDenied('Menu access is limited to your assigned outlet.')
     return branch
+
+
+def main_branch_for(branch):
+    """Return the active main branch for the given branch's restaurant."""
+    main = Branch.objects.select_related('restaurant').filter(
+        restaurant_id=branch.restaurant_id,
+        is_active=True,
+        restaurant__is_active=True,
+    ).order_by('-is_main_branch', 'id').first()
+    return main or branch

@@ -117,7 +117,13 @@ class CartView(CustomerView):
 
 def branch_for(request, data=None):
     outlet_id = serializers.IntegerField(min_value=1).run_validation((data or request.query_params).get('outlet_id'))
-    return get_object_or_404(Branch.objects.select_related('restaurant'), pk=outlet_id, is_active=True, restaurant__is_active=True)
+    requested = get_object_or_404(Branch.objects.select_related('restaurant'), pk=outlet_id, is_active=True, restaurant__is_active=True)
+    main = Branch.objects.select_related('restaurant').filter(
+        restaurant_id=requested.restaurant_id,
+        is_active=True,
+        restaurant__is_active=True,
+    ).order_by('-is_main_branch', 'id').first()
+    return main or requested
 
 
 def normalize_customer_phone(value):

@@ -60,7 +60,8 @@ def get_outlet_product_override(branch_id, product_id):
 
 def catalog_context(branch, product_ids=None, channel="all"):
     local = channel not in ("web", "delivery")
-    scope = branch.pk if local else None
+    use_branch_catalog = local or Product.objects.filter(category__branch=branch).exists()
+    scope = branch.pk if use_branch_catalog else None
     queryset = list_products(active_only=False, restaurant_id=branch.restaurant_id, branch_id=scope)
     if product_ids is not None:
         queryset = queryset.filter(pk__in=product_ids)
@@ -68,13 +69,11 @@ def catalog_context(branch, product_ids=None, channel="all"):
     if product_ids is not None:
         component_ids = {r['product_id'] for p in products.values() for r in p.combo_items} - products.keys()
         products.update({p.pk:p for p in list_products(active_only=False, restaurant_id=branch.restaurant_id, branch_id=scope).filter(pk__in=component_ids)})
-    overrides_query = OutletProductOverride.objects.filter(branch=branch)
-    if product_ids is not None:
+    overrides_query = OutletProductOverride.objects.filter(branch=branch) if use_branch_catalog else OutletProductOverride.objects.none()
+    if product_ids is not None and use_branch_catalog:
         overrides_query = overrides_query.filter(product_id__in=products)
     overrides = {o.product_id: o for o in overrides_query}
-    schedules = list(OutletTimePricingSchedule.objects.filter(branch=branch)) if local else []
-    if not local:
-        overrides = {}
+    schedules = list(OutletTimePricingSchedule.objects.filter(branch=branch)) if use_branch_catalog else []
     return products, overrides, schedules
 
 
@@ -89,8 +88,9 @@ def _compile_menu(branch, channel, revision, now):
     requested_channel = channel
     channel = 'pos' if channel == 'tv' else channel
     products, overrides, schedules = catalog_context(branch, channel=channel)
+    use_branch_catalog = channel not in ("web", "delivery") or Product.objects.filter(category__branch=branch).exists()
     cats = {c.pk: {**CategorySerializer(c).data, 'products': []}
-            for c in list_categories(restaurant_id=branch.restaurant_id, branch_id=branch.pk if channel not in ("web", "delivery") else None)}
+            for c in list_categories(restaurant_id=branch.restaurant_id, branch_id=branch.pk if use_branch_catalog else None)}
     for product in products.values():
         override = overrides.get(product.pk)
         if product.category_id not in cats or not visible(product, override, channel):
@@ -141,6 +141,13 @@ def get_outlet_menu(branch_id, channel='all', force_refresh=False):
     if channel not in CHANNELS:
         raise ValidationError({'channel': 'Unknown menu channel.'})
     branch = Branch.objects.get(pk=branch_id, is_active=True)
+    if channel in ('web', 'delivery'):
+        branch = Branch.objects.filter(
+            restaurant_id=branch.restaurant_id,
+            is_active=True,
+            restaurant__is_active=True,
+        ).order_by('-is_main_branch', 'id').first() or branch
+        branch_id = branch.pk
     revision = MenuRevision.objects.filter(branch=branch).values_list('revision', flat=True).first() or 0
     now = timezone.now()
     key = f'menu:v4:{branch_id}:{revision}:{channel}:{int(now.timestamp()) // 60}'
